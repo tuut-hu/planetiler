@@ -89,17 +89,17 @@ final class JavaMltTileEncoder implements TileEncoder {
   /** Collects the layers and features passed to it into the input of the Java MLT encoder. */
   private final class MltInputBuilder implements VectorTile.FeatureVisitor {
 
-    private final Map<String, List<Feature>> layers = new LinkedHashMap<>();
+    private final List<Layer> layers = new ArrayList<>();
     private List<Feature> features;
     private List<String> keys;
     private List<Object> values;
 
     @Override
-    public void visitLayer(String name, List<String> keys, List<Object> values) {
+    public void visitLayer(String name, int extent, List<String> keys, List<Object> values) {
       this.keys = keys;
       this.values = values;
       features = new ArrayList<>();
-      layers.put(name, features);
+      layers.add(new Layer(name, features, extent));
     }
 
     @Override
@@ -121,9 +121,7 @@ final class JavaMltTileEncoder implements TileEncoder {
     }
 
     MapboxVectorTile build() {
-      return new MapboxVectorTile(layers.entrySet().stream()
-        .map(entry -> new Layer(entry.getKey(), entry.getValue(), VectorTile.EXTENT))
-        .toList());
+      return new MapboxVectorTile(layers);
     }
   }
 

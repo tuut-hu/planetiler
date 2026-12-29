@@ -559,6 +559,7 @@ public class FeatureCollector implements Iterable<FeatureCollector.Feature> {
     private ZoomFunction<GeometryPipeline> geometryPipelineByZoom = null;
 
     private String numPointsAttr = null;
+    private boolean keepLinesWhole = false;
     private List<OverrideCommand> partialOverrides = null;
 
     private Feature(String layer, Geometry geom, long id) {
@@ -1083,6 +1084,28 @@ public class FeatureCollector implements Iterable<FeatureCollector.Feature> {
      */
     public Feature setNumPointsAttr(String numPointsAttr) {
       this.numPointsAttr = numPointsAttr;
+      return this;
+    }
+
+    /** Returns true if the renderer should put the whole line into each tile it touches, instead of clipping it. */
+    public boolean keepsLinesWhole() {
+      return keepLinesWhole;
+    }
+
+    /**
+     * Sets whether the renderer puts the whole line into each tile it touches (including the buffer), instead of
+     * clipping it to the tile.
+     * <p>
+     * All copies of a line have the same feature ID, and the same points on the coordinate grid of the zoom level, so
+     * consumers that read tiles as data (like a routing engine that builds a network from them) can recognize the
+     * copies, and can join lines that end at the same point. Coordinates may be far outside the tile.
+     * <p>
+     * This has no effect on points and polygons. The default is false.
+     *
+     * @see Profile#layerExtentScale(String)
+     */
+    public Feature setKeepLinesWhole(boolean keepLinesWhole) {
+      this.keepLinesWhole = keepLinesWhole;
       return this;
     }
 

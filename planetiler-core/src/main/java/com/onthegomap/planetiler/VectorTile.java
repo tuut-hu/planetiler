@@ -92,6 +92,8 @@ public class VectorTile {
 
   // TODO make these configurable
   public static final int EXTENT = 4096;
+  /** The largest value that {@link Profile#layerExtentScale(String)} can return. */
+  public static final int MAX_EXTENT_SCALE = 4;
   private static final double SIZE = 256d;
   // use a treemap to ensure that layers are encoded in a consistent order
   private final Map<String, Layer> layers = new TreeMap<>();
@@ -107,6 +109,7 @@ public class VectorTile {
    * Scales a geometry down by a factor of {@code 2^scale} without materializing an intermediate JTS geometry and
    * returns the encoded result.
    */
+  /** Divides the coordinates in {@code commands} by {@code 2^scale}, or multiplies them if {@code scale} is negative. */
   private static int[] unscale(int[] commands, int scale, GeometryType geomType) {
     IntArrayList result = new IntArrayList();
     int geometryCount = commands.length;
@@ -355,7 +358,7 @@ public class VectorTile {
       List<Feature> features = new ArrayList<>();
       for (VectorTileProto.Tile.Layer layer : tile.getLayersList()) {
         String layerName = layer.getName();
-        assert layer.getExtent() == 4096;
+        int extentScale = getExtentScale(layer.getExtent());
         List<String> keys = layer.getKeysList();
         List<Object> values = new ArrayList<>();
 
@@ -391,7 +394,8 @@ public class VectorTile {
           features.add(new Feature(
             layerName,
             feature.getId(),
-            new VectorGeometry(Ints.toArray(feature.getGeometryList()), GeometryType.valueOf(feature.getType()), 0),
+            new VectorGeometry(Ints.toArray(feature.getGeometryList()), GeometryType.valueOf(feature.getType()),
+              extentScale),
             attrs
           ));
         }
@@ -400,6 +404,15 @@ public class VectorTile {
     } catch (InvalidProtocolBufferException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  /** Returns the {@code scale} where {@code extent = EXTENT * 2^scale}. */
+  private static int getExtentScale(int extent) {
+    int scale = Integer.numberOfTrailingZeros(extent) - Integer.numberOfTrailingZeros(EXTENT);
+    if (scale < 0 || extent != EXTENT << scale) {
+      throw new IllegalArgumentException("Unsupported layer extent: " + extent);
+    }
+    return scale;
   }
 
   /**
@@ -487,13 +500,28 @@ public class VectorTile {
    * @return this encoder for chaining
    */
   public VectorTile addLayerFeatures(String layerName, List<Feature> features) {
+    return addLayerFeatures(layerName, features, 0);
+  }
+
+  /**
+   * Adds features to a layer of this tile that has an extent of {@code EXTENT * 2^extentScale}.
+   *
+   * @param layerName   name of the layer in this tile to add the features to
+   * @param features    features to add to the tile, with geometries that have a scale of {@code extentScale}
+   * @param extentScale how much finer the coordinate grid of the layer is, see {@link Profile#layerExtentScale(String)}
+   * @return this encoder for chaining
+   */
+  public VectorTile addLayerFeatures(String layerName, List<Feature> features, int extentScale) {
     if (features.isEmpty()) {
       return this;
     }
     Layer layer = layers.get(layerName);
     if (layer == null) {
-      layer = new Layer();
+      layer = new Layer(extentScale);
       layers.put(layerName, layer);
+    } else if (layer.extentScale != extentScale) {
+      throw new IllegalArgumentException("Layer " + layerName + " already has extent scale " + layer.extentScale +
+        ", got: " + extentScale);
     }
     var statsTracker = layerStatsTracker.forLayer(layerName);
 
@@ -525,7 +553,7 @@ public class VectorTile {
       if (layer.encodedFeatures.isEmpty()) {
         continue;
       }
-      visitor.visitLayer(entry.getKey(), layer.keys(), layer.values());
+      visitor.visitLayer(entry.getKey(), EXTENT << layer.extentScale, layer.keys(), layer.values());
       for (var feature : layer.encodedFeatures) {
         visitor.visitFeature(feature.id, feature.geometry, feature.tags.toArray());
       }
@@ -536,10 +564,10 @@ public class VectorTile {
   public interface FeatureVisitor {
 
     /**
-     * Called for each layer with features, before its features, with the keys and values that the tags of its
-     * features point into.
+     * Called for each layer with features, before its features, with the number of coordinate units across the tile,
+     * and the keys and values that the tags of its features point into.
      */
-    void visitLayer(String name, List<String> keys, List<Object> values);
+    void visitLayer(String name, int extent, List<String> keys, List<Object> values);
 
     /**
      * Called for each feature of the layer last visited, with {@code tags} holding the index of a key and the index of
@@ -578,12 +606,12 @@ public class VectorTile {
     }
 
     @Override
-    public void visitLayer(String name, List<String> keys, List<Object> values) {
+    public void visitLayer(String name, int extent, List<String> keys, List<Object> values) {
       addLayer();
       layer = VectorTileProto.Tile.Layer.newBuilder()
         .setVersion(2)
         .setName(name)
-        .setExtent(EXTENT)
+        .setExtent(extent)
         .addAllKeys(keys);
       for (Object value : values) {
         layer.addValues(toProtoValue(value));
@@ -804,8 +832,8 @@ public class VectorTile {
    * <p>
    * To encode extra precision in intermediate feature geometries, the geometry contained in {@code commands} is scaled
    * to a tile extent of {@code EXTENT * 2^scale}, so when the {@code scale == 0} the extent is {@link #EXTENT} and when
-   * {@code scale == 2} the extent is 4x{@link #EXTENT}. Geometries must be scaled back to 0 using {@link #unscale()}
-   * before outputting to the archive.
+   * {@code scale == 2} the extent is 4x{@link #EXTENT}. Geometries must be scaled to the extent of their output layer
+   * using {@link #rescale(int)} before outputting to the archive.
    */
   public record VectorGeometry(int[] commands, GeometryType geomType, int scale) {
 
@@ -872,14 +900,27 @@ public class VectorTile {
       return decodeCommands(geomType, commands, (EXTENT << scale) / SIZE);
     }
 
-    /** Converts an encoded geometry back to a JTS geometry in tile coordinates (0 to {@link #EXTENT}). */
+    /**
+     * Converts an encoded geometry back to a JTS geometry in the units it is encoded with (0 to
+     * {@code EXTENT * 2^scale}).
+     */
     public Geometry decodeToExtent() throws GeometryException {
-      return decodeCommands(geomType, commands, 1 << scale);
+      return decodeCommands(geomType, commands, 1);
     }
 
-    /** Returns this encoded geometry, scaled back to 0, so it is safe to emit to archive output. */
+    /** Returns this encoded geometry, scaled back to 0, so it is safe to emit to a layer with the default extent. */
     public VectorGeometry unscale() {
-      return scale == 0 ? this : new VectorGeometry(VectorTile.unscale(commands, scale, geomType), geomType, 0);
+      return rescale(0);
+    }
+
+    /**
+     * Returns this encoded geometry with its coordinates scaled to {@code newScale}, so it is safe to emit to a layer
+     * with an extent of {@code EXTENT * 2^newScale}. A smaller scale rounds the coordinates, a larger one does not add
+     * precision.
+     */
+    public VectorGeometry rescale(int newScale) {
+      return scale == newScale ? this :
+        new VectorGeometry(VectorTile.unscale(commands, scale - newScale, geomType), geomType, newScale);
     }
 
     @Override
@@ -1341,9 +1382,14 @@ public class VectorTile {
    */
   private static final class Layer {
 
+    final int extentScale;
     final List<EncodedFeature> encodedFeatures = new ArrayList<>();
     final Map<String, Integer> keys = new LinkedHashMap<>();
     final Map<Object, Integer> values = new LinkedHashMap<>();
+
+    Layer(int extentScale) {
+      this.extentScale = extentScale;
+    }
 
     List<String> keys() {
       return new ArrayList<>(keys.keySet());

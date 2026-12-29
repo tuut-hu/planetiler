@@ -1,6 +1,7 @@
 package com.onthegomap.planetiler.render;
 
 import com.onthegomap.planetiler.FeatureCollector;
+import com.onthegomap.planetiler.Profile;
 import com.onthegomap.planetiler.VectorTile;
 import com.onthegomap.planetiler.config.PlanetilerConfig;
 import com.onthegomap.planetiler.geo.GeoUtils;
@@ -17,8 +18,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.ToIntFunction;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.CoordinateSequence;
+import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.GeometryCollection;
 import org.locationtech.jts.geom.LineString;
@@ -45,14 +48,26 @@ public class FeatureRenderer implements Consumer<FeatureCollector.Feature>, Clos
   private final Consumer<RenderedFeature> consumer;
   private final Stats stats;
   private final Closeable closeable;
+  private final ToIntFunction<String> layerExtentScale;
 
-  /** Constructs a new feature render that will send rendered features to {@code consumer}. */
+  /**
+   * Constructs a new feature render that will send rendered features to {@code consumer}.
+   *
+   * @param layerExtentScale returns how much finer the coordinate grid of a layer is, see
+   *                         {@link Profile#layerExtentScale(String)}
+   */
   public FeatureRenderer(PlanetilerConfig config, Consumer<RenderedFeature> consumer, Stats stats,
-    Closeable closeable) {
+    Closeable closeable, ToIntFunction<String> layerExtentScale) {
     this.config = config;
     this.consumer = consumer;
     this.stats = stats;
     this.closeable = closeable;
+    this.layerExtentScale = layerExtentScale;
+  }
+
+  public FeatureRenderer(PlanetilerConfig config, Consumer<RenderedFeature> consumer, Stats stats,
+    Closeable closeable) {
+    this(config, consumer, stats, closeable, layer -> 0);
   }
 
   public FeatureRenderer(PlanetilerConfig config, Consumer<RenderedFeature> consumer, Stats stats) {
@@ -158,7 +173,7 @@ public class FeatureRenderer implements Consumer<FeatureCollector.Feature>, Clos
       TileCoord tile = entry.getKey();
       List<List<CoordinateSequence>> result = entry.getValue();
       Geometry geom = GeometryCoordinateSequences.reassemblePoints(result);
-      encodeAndEmitFeature(feature, feature.getId(), attrs, tile, geom, groupInfo, 0);
+      encodeAndEmitFeature(feature, feature.getId(), attrs, tile, geom, groupInfo, getExtentScale(feature));
       emitted++;
     }
     stats.emittedFeatures(zoom, feature.getLayer(), emitted);
@@ -230,7 +245,11 @@ public class FeatureRenderer implements Consumer<FeatureCollector.Feature>, Clos
         attrs = new HashMap<>(attrs);
         attrs.put(numPointsAttr, geom.getNumPoints());
       }
-      writeTileFeatures(zoom, feature.getId(), feature, sliced, attrs);
+      if (feature.keepsLinesWhole() && !area) {
+        writeWholeLines(zoom, feature, sliced, attrs, geom);
+      } else {
+        writeTileFeatures(zoom, feature.getId(), feature, sliced, attrs);
+      }
     }
 
     stats.processedElement(area ? "polygon" : "line", feature.getLayer(), zoom);
@@ -262,14 +281,7 @@ public class FeatureRenderer implements Consumer<FeatureCollector.Feature>, Clos
           geom = geom.reverse();
         } else {
           geom = GeometryCoordinateSequences.reassembleLineStrings(geoms);
-          // Store lines with extra precision (2^scale) in intermediate feature storage so that
-          // rounding does not introduce artificial endpoint intersections and confuse line merge
-          // post-processing.  Features need to be "unscaled" in FeatureGroup after line merging,
-          // and before emitting to the output archive.
-          scale = Math.max(config.maxzoom(), 14) - zoom;
-          // need 14 bits to represent tile coordinates (4096 * 2 for buffer * 2 for zigzag encoding)
-          // so cap the scale factor to avoid overflowing 32-bit integer space
-          scale = Math.min(31 - 14, scale);
+          scale = getLineScale(zoom, feature);
         }
 
         if (!geom.isEmpty()) {
@@ -288,6 +300,55 @@ public class FeatureRenderer implements Consumer<FeatureCollector.Feature>, Clos
     }
 
     stats.emittedFeatures(zoom, feature.getLayer(), emitted);
+  }
+
+  /** Emits all of {@code line} to each tile that {@code sliced} has a part of it for. */
+  private void writeWholeLines(int zoom, FeatureCollector.Feature feature, TiledGeometry sliced,
+    Map<String, Object> attrs, Geometry line) {
+    int emitted = 0;
+    int scale = getLineScale(zoom, feature);
+    double buffer = feature.getBufferPixelsAtZoom(zoom) / 256;
+    int worldWidth = 1 << zoom;
+    Envelope bounds = line.getEnvelopeInternal();
+
+    for (TileCoord tile : sliced.getTileData().keySet()) {
+      double tileX = tile.x();
+      if (bounds.getMaxX() < tileX - buffer) {
+        // the tile is at the east edge of the world, and touches the line across the antimeridian
+        tileX -= worldWidth;
+      } else if (bounds.getMinX() > tileX + 1 + buffer) {
+        tileX += worldWidth;
+      }
+
+      Geometry lineOnTile = AffineTransformation.translationInstance(-tileX, -tile.y()).scale(256, 256).transform(line);
+      encodeAndEmitFeature(feature, feature.getId(), attrs, tile, lineOnTile, null, scale);
+      emitted++;
+    }
+
+    stats.emittedFeatures(zoom, feature.getLayer(), emitted);
+  }
+
+  /**
+   * Returns the extra precision (2^scale) to store lines with in intermediate feature storage, so that rounding does not
+   * introduce artificial endpoint intersections and confuse line merge post-processing.
+   * <p>
+   * {@link com.onthegomap.planetiler.collection.FeatureGroup} scales them to the extent of the layer after line merging,
+   * and before emitting to the output archive.
+   */
+  private int getLineScale(int zoom, FeatureCollector.Feature feature) {
+    int scale = Math.max(Math.max(config.maxzoom(), 14) - zoom, getExtentScale(feature));
+    // need 14 bits to represent tile coordinates (4096 * 2 for buffer * 2 for zigzag encoding)
+    // so cap the scale factor to avoid overflowing 32-bit integer space
+    return Math.min(31 - 14, scale);
+  }
+
+  private int getExtentScale(FeatureCollector.Feature feature) {
+    int scale = layerExtentScale.applyAsInt(feature.getLayer());
+    if (scale < 0 || scale > VectorTile.MAX_EXTENT_SCALE) {
+      throw new IllegalArgumentException("Extent scale of layer " + feature.getLayer() + " must be from 0 to " +
+        VectorTile.MAX_EXTENT_SCALE + ", got: " + scale);
+    }
+    return scale;
   }
 
   private int emitFilledTiles(int zoom, long id, FeatureCollector.Feature feature, TiledGeometry sliced) {
