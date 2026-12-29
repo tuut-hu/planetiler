@@ -21,6 +21,7 @@ package com.onthegomap.planetiler;
 import static com.onthegomap.planetiler.TestUtils.*;
 import static com.onthegomap.planetiler.geo.GeoUtils.JTS_FACTORY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -459,6 +460,37 @@ class VectorTileTest {
 
   private void assertSameGeometries(List<Geometry> expected, List<VectorTile.Feature> actual) {
     assertEquals(expected, actual.stream().map(d -> decodeSilently(d.geometry())).toList());
+  }
+
+  @Test
+  void testRescale() {
+    var line = newLineString(1, 2, 3.015625, 4);
+    var fine = VectorTile.encodeGeometry(line, 4);
+    assertEquals(VectorTile.encodeGeometry(line, 2), fine.rescale(2));
+    assertEquals(VectorTile.encodeGeometry(line, 0), fine.rescale(0));
+    assertEquals(VectorTile.encodeGeometry(newLineString(1, 2, 3, 4), 2),
+      VectorTile.encodeGeometry(newLineString(1, 2, 3, 4), 0).rescale(2));
+  }
+
+  @Test
+  void testLayerExtent() throws GeometryException {
+    var line = newLineString(1, 2, 3.015625, 4);
+    var tile = new VectorTile()
+      .addLayerFeatures("coarse", List.of(
+        new VectorTile.Feature("coarse", 1, VectorTile.encodeGeometry(line, 0), Map.of())))
+      .addLayerFeatures("fine", List.of(
+        new VectorTile.Feature("fine", 2, VectorTile.encodeGeometry(line, 2), Map.of())), 2);
+
+    var layers = tile.toProto().getLayersList();
+    assertEquals(4096, layers.get(0).getExtent());
+    assertEquals(16384, layers.get(1).getExtent());
+
+    var decoded = VectorTile.decode(tile.encode());
+    assertEquals(newLineString(1, 2, 3, 4), decoded.get(0).geometry().decode());
+    assertEquals(line, decoded.get(1).geometry().decode());
+
+    List<VectorTile.Feature> more = List.of(decoded.get(0));
+    assertThrows(IllegalArgumentException.class, () -> tile.addLayerFeatures("fine", more));
   }
 
   @TestFactory

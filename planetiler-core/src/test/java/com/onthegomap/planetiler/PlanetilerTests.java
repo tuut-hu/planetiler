@@ -1613,6 +1613,54 @@ class PlanetilerTests {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"mvt", "mlt"})
+  void testWholeLinesOnFinerGrid(String tileFormat) throws Exception {
+    // the middle of tile 8192/8192 at z14, and a point two and a half tiles further east, between the points of the
+    // standard grid
+    double y = 0.5 + Z14_WIDTH / 2;
+    double startX = 0.5 + Z14_WIDTH / 2;
+    double endX = 0.5 + Z14_WIDTH * 3 + Z14_WIDTH / 16384;
+    var results = runWithOsmElements(
+      Map.of("threads", "1", "maxzoom", "14", "tile_format", tileFormat),
+      List.of(
+        new OsmElement.Node(1, GeoUtils.getWorldLat(y), GeoUtils.getWorldLon(startX)),
+        new OsmElement.Node(2, GeoUtils.getWorldLat(y), GeoUtils.getWorldLon(endX)),
+        with(new OsmElement.Way(3), way -> way.nodes().add(1, 2))
+      ),
+      new Profile() {
+        @Override
+        public void processFeature(SourceFeature sourceFeature, FeatureCollector features) {
+          if (sourceFeature.canBeLine()) {
+            features.line("fine")
+              .setZoomRange(14, 14)
+              .setBufferPixels(0)
+              .setKeepLinesWhole(true);
+            features.line("coarse")
+              .setZoomRange(14, 14)
+              .setBufferPixels(0);
+          }
+        }
+
+        @Override
+        public int layerExtentScale(String layer) {
+          return layer.equals("fine") ? 2 : 0;
+        }
+      }
+    );
+
+    double fineStep = 256d / 16384;
+    for (int i = 0; i < 4; i++) {
+      var features = results.tiles.get(TileCoord.ofXYZ(Z14_TILES / 2 + i, Z14_TILES / 2, 14));
+      assertTrue(features.contains(
+        feature(newLineString(128 - 256 * i, 128, 768 + fineStep - 256 * i, 128), "fine", Map.of(), 32)
+      ), "tile " + i + ": " + features);
+    }
+    assertTrue(results.tiles.get(TileCoord.ofXYZ(Z14_TILES / 2, Z14_TILES / 2, 14)).contains(
+      feature(newLineString(128, 128, 256, 128), "coarse", Map.of(), 32)
+    ));
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {"multipolygon", "boundary", "land_area"})
   void testOsmMultipolygon(String relationType) throws Exception {
     record TestRelationInfo(long id, String name) implements OsmRelationInfo {}

@@ -527,16 +527,14 @@ public final class FeatureGroup
       this.tileCoord = tileOrder.decode(lastTileId);
     }
 
-    private static void unscaleAndRemovePointsOutsideBuffer(List<VectorTile.Feature> features, double maxPointBuffer) {
+    private static void rescaleAndRemovePointsOutsideBuffer(List<VectorTile.Feature> features, int extentScale,
+      double maxPointBuffer) {
       boolean checkPoints = maxPointBuffer <= 256 && maxPointBuffer >= -128;
       for (int i = 0; i < features.size(); i++) {
         var feature = features.get(i);
         if (feature != null) {
-          VectorTile.VectorGeometry geometry = feature.geometry();
-          var orig = geometry;
-          if (geometry.scale() != 0) {
-            geometry = geometry.unscale();
-          }
+          var orig = feature.geometry();
+          VectorTile.VectorGeometry geometry = orig.rescale(extentScale);
           if (checkPoints && geometry.geomType() == GeometryType.POINT && !geometry.isEmpty()) {
             geometry = geometry.filterPointsOutsideBuffer(maxPointBuffer);
           }
@@ -732,6 +730,7 @@ public final class FeatureGroup
       if (features == null || features.isEmpty()) {
         return;
       }
+      int extentScale = profile.layerExtentScale(layer);
       try {
         List<VectorTile.Feature> postProcessed = makeMutable(profile
           .postProcessLayerFeatures(layer, tileCoord.z(), makeMutable(features)));
@@ -739,13 +738,13 @@ public final class FeatureGroup
         // lines are stored using a higher precision so that rounding does not
         // introduce artificial intersections between endpoints to confuse line merging,
         // so we have to reduce the precision here, now that line merging is done.
-        unscaleAndRemovePointsOutsideBuffer(features, config.maxPointBuffer());
+        rescaleAndRemovePointsOutsideBuffer(features, extentScale, config.maxPointBuffer());
         // also remove points more than --max-point-buffer pixels outside the tile if the
         // user has requested a narrower buffer than the profile provides by default
       } catch (Throwable e) { // NOSONAR - OK to catch Throwable since we re-throw Errors
         handlePostProcessFailure(e, layer);
       }
-      encoder.addLayerFeatures(layer, features);
+      encoder.addLayerFeatures(layer, features, extentScale);
     }
 
     private void handlePostProcessFailure(Throwable e, String entity) {

@@ -137,6 +137,30 @@ public interface Profile extends FeatureProcessor<SourceFeature> {
   }
 
   /**
+   * Returns how much finer the coordinate grid of {@code layer} is than the standard grid of
+   * {@value VectorTile#EXTENT} units per tile, as a power of 2: the
+   * <a href="https://github.com/mapbox/vector-tile-spec/tree/master/2.1#41-layers">extent</a> of the layer in output
+   * tiles is {@code EXTENT * 2^scale}.
+   * <p>
+   * Use this for a layer that needs exact positions at a low zoom level. For example, a scale of 2 at zoom 12 gives the
+   * same grid as the default scale of 0 at zoom 14.
+   * <p>
+   * Points and lines get the full precision of the finer grid. Polygons, and features that
+   * {@link #postProcessLayerFeatures(String, int, List)} encodes again (like the output of {@link FeatureMerge}), stay on
+   * the standard grid and only have their coordinates multiplied to fit the extent.
+   * <p>
+   * Many threads invoke this method concurrently, and it must always return the same result for the same layer.
+   * <p>
+   * The default implementation returns 0.
+   *
+   * @param layer the output layer name
+   * @return a number from 0 to {@value VectorTile#MAX_EXTENT_SCALE}
+   */
+  default int layerExtentScale(String layer) {
+    return 0;
+  }
+
+  /**
    * Apply any post-processing to layers in an output tile before writing it to the output.
    * <p>
    * This is called before {@link #postProcessLayerFeatures(String, int, List)} gets called for each layer. Use this

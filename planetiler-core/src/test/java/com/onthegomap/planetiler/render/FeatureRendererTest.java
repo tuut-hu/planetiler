@@ -372,6 +372,47 @@ class FeatureRendererTest {
   }
 
   @Test
+  void testKeepLinesWhole() {
+    var feature = lineFeature(newLineString(
+      0.5 + Z14_WIDTH / 2, 0.5 + Z14_WIDTH / 2,
+      0.5 + Z14_WIDTH * 5 / 2, 0.5 + Z14_WIDTH / 2
+    ))
+      .setZoomRange(14, 14)
+      .setBufferPixels(0)
+      .setKeepLinesWhole(true);
+    assertExactSameFeatures(Map.of(
+      TileCoord.ofXYZ(Z14_TILES / 2, Z14_TILES / 2, 14), List.of(
+        newLineString(128, 128, 640, 128)
+      ),
+      TileCoord.ofXYZ(Z14_TILES / 2 + 1, Z14_TILES / 2, 14), List.of(
+        newLineString(-128, 128, 384, 128)
+      ),
+      TileCoord.ofXYZ(Z14_TILES / 2 + 2, Z14_TILES / 2, 14), List.of(
+        newLineString(-384, 128, 128, 128)
+      )
+    ), renderGeometry(feature));
+  }
+
+  @Test
+  void testKeepLinesWholeAcrossAntimeridian() {
+    var feature = lineFeature(newLineString(
+      1 - Z14_WIDTH / 2, 0.5 + Z14_WIDTH / 2,
+      1 + Z14_WIDTH / 2, 0.5 + Z14_WIDTH / 2
+    ))
+      .setZoomRange(14, 14)
+      .setBufferPixels(0)
+      .setKeepLinesWhole(true);
+    assertExactSameFeatures(Map.of(
+      TileCoord.ofXYZ(Z14_TILES - 1, Z14_TILES / 2, 14), List.of(
+        newLineString(128, 128, 384, 128)
+      ),
+      TileCoord.ofXYZ(0, Z14_TILES / 2, 14), List.of(
+        newLineString(-128, 128, 128, 128)
+      )
+    ), renderGeometry(feature));
+  }
+
+  @Test
   void testSimplifyLine() {
     double z14hypot = Math.sqrt(Z14_WIDTH * Z14_WIDTH);
     var feature = lineFeature(newLineString(

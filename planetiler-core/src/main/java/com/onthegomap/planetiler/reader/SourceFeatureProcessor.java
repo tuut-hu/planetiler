@@ -170,7 +170,7 @@ public class SourceFeatureProcessor<F extends SourceFeature> {
             var featureCollectors = new FeatureCollector.Factory(config, stats);
             var sourceStats = new ProcessStatsBySource(progressBySource);
             try (
-              FeatureRenderer renderer = newFeatureRenderer(writer, config, stats, rendered -> {
+              FeatureRenderer renderer = newFeatureRenderer(writer, profile, config, stats, rendered -> {
                 sourceStats.featureWritten();
                 next.accept(rendered);
               });
@@ -227,7 +227,7 @@ public class SourceFeatureProcessor<F extends SourceFeature> {
         // hook for profile to do any post-processing after this source is read
         try (
           var threadLocalWriter = writer.writerForThread();
-          var featureRenderer = newFeatureRenderer(writer, config, stats, threadLocalWriter)
+          var featureRenderer = newFeatureRenderer(writer, profile, config, stats, threadLocalWriter)
         ) {
           profile.finish(source.name(), new FeatureCollector.Factory(config, stats), featureRenderer);
         } catch (IOException e) {
@@ -309,15 +309,16 @@ public class SourceFeatureProcessor<F extends SourceFeature> {
     }
   }
 
-  private static FeatureRenderer newFeatureRenderer(FeatureGroup writer, PlanetilerConfig config, Stats stats,
-    Consumer<SortableFeature> next) {
+  private static FeatureRenderer newFeatureRenderer(FeatureGroup writer, Profile profile, PlanetilerConfig config,
+    Stats stats, Consumer<SortableFeature> next) {
     @SuppressWarnings("java:S2095") // closed by FeatureRenderer
     var encoder = writer.newRenderedFeatureEncoder();
     return new FeatureRenderer(
       config,
       rendered -> next.accept(encoder.apply(rendered)),
       stats,
-      encoder
+      encoder,
+      profile::layerExtentScale
     );
   }
 }
